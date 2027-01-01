@@ -3,6 +3,7 @@ package storage_events
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,3 +133,52 @@ func TestExecutorRecoversPanics(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// panicValueString 必须能在任何 panic 值上安全地渲染，绝对不能再 panic。
+func TestPanicValueString(t *testing.T) {
+	executor := &WithEventSafeExecutor{}
+
+	cases := []struct {
+		name string
+		in   any
+		want string
+	}{
+		{"string", "plain panic", "plain panic"},
+		{"error", errors.New("boom"), "boom"},
+		{"int", 42, "42"},
+		{"nil", nil, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := executor.convertRecoveryToError(c.in)
+			if c.in == nil {
+				if err != nil {
+					t.Fatalf("nil 应转换为 nil error, got %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("非 nil 值必须转成 error")
+			}
+			if want := c.want; !strings.Contains(err.Error(), want) {
+				t.Fatalf("error 应包含 %q, got %q", want, err.Error())
+			}
+		})
+	}
+
+	// error 类型应原样返回同一个错误对象（保留 errors.Is 语义），不能被包装成字符串。
+	original := errors.New("original")
+	if err := executor.convertRecoveryToError(original); !errors.Is(err, original) {
+		t.Fatalf("error 类型应原样返回, got %v", err)
+	}
+
+	// 自爆的 Stringer：String() 里 panic，panicValueString 必须兜住而不是二次 panic。
+	if err := executor.convertRecoveryToError(brokenStringer{}); err == nil || !strings.Contains(err.Error(), "<unformattable") {
+		t.Fatalf("坏 Stringer 应降级为占位串, got %v", err)
+	}
+}
+
+type brokenStringer struct{}
+
+func (brokenStringer) String() string { panic("String() 自己炸了") }
+

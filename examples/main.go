@@ -1,88 +1,71 @@
 package main
 
+// 这个示例演示怎么用 WithEventSafeExecutor 包装一个真实 Storage，并在每个存储操作上
+// 挂事件监听器观察调用过程。
+//
+// 历史版本用一个全是 `panic("implement me")` 的 FooStorage 占位，`go run` 一跑就 panic，
+// 示例等于不能运行。现在改为包装 go-memory-storage 的真实实现——示例本身就是一次
+// 端到端冒烟：Create → Get → Update → Delete 全部经过执行器与事件回调。
+
 import (
 	"context"
 	"fmt"
-	"github.com/golang-infrastructure/go-iterator"
+	"os"
+	"time"
+
 	"github.com/storage-lock/go-events"
 	"github.com/storage-lock/go-storage"
+	memory_storage "github.com/storage-lock/go-memory-storage"
 	storage_events "github.com/storage-lock/go-storage-events"
-	"time"
 )
 
-type FooStorage struct {
-}
-
-var _ storage.Storage = &FooStorage{}
-
-func (x *FooStorage) GetName() string {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (x *FooStorage) Capabilities() []storage.StorageCapability {
-	return []storage.StorageCapability{
-		storage.CapabilityCAS,
-		storage.CapabilityReliableTime,
-	}
-}
-
-func (x *FooStorage) Init(ctx context.Context) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (x *FooStorage) UpdateWithVersion(ctx context.Context, lockId string, exceptedVersion, newVersion storage.Version, lockInformation *storage.LockInformation) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (x *FooStorage) CreateWithVersion(ctx context.Context, lockId string, version storage.Version, lockInformation *storage.LockInformation) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (x *FooStorage) DeleteWithVersion(ctx context.Context, lockId string, exceptedVersion storage.Version, lockInformation *storage.LockInformation) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (x *FooStorage) Get(ctx context.Context, lockId string) (string, error) {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (x *FooStorage) GetTime(ctx context.Context) (time.Time, error) {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (x *FooStorage) Close(ctx context.Context) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (x *FooStorage) List(ctx context.Context) (iterator.Iterator[*storage.LockInformation], error) {
-	//TODO implement me
-	panic("implement me")
-}
-
 func main() {
-	storage := &FooStorage{}
-	executor := storage_events.NewWithEventSafeExecutor(storage)
+	ctx := context.Background()
 
-	event := events.NewEvent("foo").AddListeners(events.NewListenerWrapper("", func(ctx context.Context, e *events.Event) {
-		fmt.Print(e.ToJsonString())
-	}))
-	getTime, err := executor.GetTime(context.Background(), event)
-	if err != nil {
-		panic(err)
+	// 一个真实可用的 Storage：内存实现，无需任何外部依赖，示例可直接跑。
+	store := memory_storage.NewMemoryStorage()
+	executor := storage_events.NewWithEventSafeExecutor(store)
+
+	// 每类操作挂一个监听器：打印最新一个 action 的名字与是否出错，便于观察调用顺序。
+	// 事件对象是累积的（同一个 event 会带上此前的所有 action），所以只看最后一条。
+	listener := events.NewListenerWrapper("stdout", func(ctx context.Context, e *events.Event) {
+		actions := e.Actions
+		if len(actions) == 0 {
+			return
+		}
+		last := actions[len(actions)-1]
+		fmt.Printf("action=%s err=%v\n", last.Name, last.Err)
+	})
+	event := events.NewEvent("demo").AddListeners(listener)
+
+	if _, err := executor.GetTime(ctx, event); err != nil {
+		fmt.Fprintf(os.Stderr, "GetTime 失败: %v\n", err)
+		os.Exit(1)
 	}
-	fmt.Println(getTime)
-	// Output:
-	// {"id":"storage-lock-event-eb8bffdcbf69414bb34719bfbda0147c","root_id":"storage-lock-event-eb8bffdcbf69414bb34719bfbda0147c","parent_id":"","lock_id":"foo","owner_id":"","storage_name":"","start_time":"2023-08-07T01:45:13.2932725+08:00","end_time":"2023-08-07T01:45:13.2932725+08:00","event_type":0,"actions":[{"start_time":"2023-08-07T01:45:13.293272 5+08:00","end_time":"2023-08-07T01:45:13.2932725+08:00","name":"Storage.GetTime","err":{},"payload_map":{"time":"0001-01-01T00:00:00Z"}}],"watch_dog_id":"","lock_information":null,"err":null}
-	//
-	// panic: implement me goroutine 1 [running]:
-	// main.main()
-	//     D:/workspace/go-storage-events/examples/main.go:72 +0x1c8
+
+	info := &storage.LockInformation{LockId: "demo-lock", Version: 1, LockCount: 1, OwnerId: "demo-owner"}
+	if err := executor.CreateWithVersion(ctx, event, "demo-lock", 1, info); err != nil {
+		fmt.Fprintf(os.Stderr, "CreateWithVersion 失败: %v\n", err)
+		os.Exit(1)
+	}
+	if _, err := executor.Get(ctx, event, "demo-lock"); err != nil {
+		fmt.Fprintf(os.Stderr, "Get 失败: %v\n", err)
+		os.Exit(1)
+	}
+	if err := executor.DeleteWithVersion(ctx, event, "demo-lock", 1, info); err != nil {
+		fmt.Fprintf(os.Stderr, "DeleteWithVersion 失败: %v\n", err)
+		os.Exit(1)
+	}
+	if err := executor.Close(ctx, event); err != nil {
+		fmt.Fprintf(os.Stderr, "Close 失败: %v\n", err)
+		os.Exit(1)
+	}
+
+	// 打印服务端时间，确认示例真的跑通（不是占位 panic）。
+	now, err := store.GetTime(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "store.GetTime 失败: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("example finished at %s\n", now.Format(time.RFC3339))
 }

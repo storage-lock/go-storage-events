@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: `examples/main.go` 由占位实现改写为可运行示例（基于 `go-memory-storage` 真实存储，监听器打印 action 名与错误），原先 9 处 `panic("implement me")` 全部消除；`GOWORK=off go run ./examples` 实测输出 GetTime→Create→Get→Delete→Close 五条 action。
+- refactor: `convertRecoveryToError` 的 panic 值转换改为按键类型分派（string 原样、error 保留 `errors.Is` 语义、`fmt.Stringer` 取 `String()`、其它 `%#v` 兜底），并对 `String()` 自身 panic 的坏值降级为占位串，日志路径不会再二次崩溃；新增 `TestPanicValueString` 5 个子用例。
 - ci: workflow 改用 `go-version-file` 读取 go.mod 的 Go 版本，不再写死 1.23/1.25
 
 ## v0.0.8

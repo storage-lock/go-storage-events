@@ -2,7 +2,6 @@ package storage_events
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"github.com/golang-infrastructure/go-iterator"
 	"github.com/storage-lock/go-events"
@@ -201,6 +200,31 @@ func (x *WithEventSafeExecutor) convertRecoveryToError(r any) error {
 		return err
 	}
 
-	// TODO 优化转换
-	return errors.New(fmt.Sprintf("%#v", r))
+	return fmt.Errorf("recovered panic (%T): %s", r, panicValueString(r))
+}
+
+// panicValueString 把 panic 值渲染成可读字符串。
+// panic 值不一定是 error（可能是字符串、整数或任意结构体），这里统一处理：
+//   - 实现了 fmt.Stringer / error 的直接取 Error()/String()，与 %#v 相比不会把
+//     结构体内部字段全打出来（日志噪音大且可能带敏感信息）；
+//   - 字符串直接原样返回，避免 %#v 额外加引号；
+//   - 其它类型退回 %#v 兜底，保证不丢信息。
+func panicValueString(r any) (s string) {
+	// 任何类型的 String() 都可能自己 panic（比如 nil 指针接收者），这里兜住，
+	// 打日志的路径绝不能因为格式化再挂一次。
+	defer func() {
+		if recover() != nil {
+			s = fmt.Sprintf("<unformattable %T>", r)
+		}
+	}()
+	switch v := r.(type) {
+	case string:
+		return v
+	case error:
+		return v.Error()
+	case fmt.Stringer:
+		return v.String()
+	default:
+		return fmt.Sprintf("%#v", r)
+	}
 }
